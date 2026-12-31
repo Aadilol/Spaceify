@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { buildPublicChart } from '../dev/build-public-chart.ts'
-import { fetchApprovedChart, publicReleaseChart } from '../dev/release-owner-chart.ts'
+import { addApprovedTitles, fetchApprovedChart, publicReleaseChart } from '../dev/release-owner-chart.ts'
 import { addSpotifyCovers, fetchSpotifyAlbumCredits, matchSpotifyCover } from '../dev/spotify-cover.ts'
 import { ownerArtworkOrder } from '../dev/artwork-priority.ts'
 import { artistGridArtwork, fetchListenBrainzGrid } from '../dev/listenbrainz-artwork.ts'
@@ -32,6 +32,17 @@ test('hosted builds require a reviewed public chart and reject private fields or
     return Response.json(candidate)
   }
   assert.deepEqual(await fetchApprovedChart(url, fetchCandidate), candidate)
+  const shared = addApprovedTitles(candidate, draft)
+  const approved = { approvedPlayedTitles: true, chart: shared }
+  const result = await fetchApprovedChart(url, async () => Response.json(approved))
+  assert.deepEqual(publicReleaseChart(result), candidate)
+  assert.equal(result.catalog.find(item => item.id === 'album-1')?.playedTitles, undefined)
+  assert.deepEqual(result.catalog.find(item => item.id === 'album-2')?.playedTitles, ['Private recording'])
+  assert.throws(() => addApprovedTitles(candidate, { ...draft, catalog: [] }), /mismatch/)
+  for (const invalid of [{ ...approved, approvedPlayedTitles: false }, { ...approved, history: [] },
+    { ...approved, chart: draft }, { ...approved, chart: { ...shared, tokens: [] } }]) {
+    await assert.rejects(fetchApprovedChart(url, async () => Response.json(invalid)))
+  }
   await assert.rejects(fetchApprovedChart('http://127.0.0.1/owner-chart.json', fetchCandidate), /public Vercel Blob/)
   await assert.rejects(fetchApprovedChart(url, async () => Response.json(draft)), /prepared public candidate/)
   await assert.rejects(fetchApprovedChart(url, async () => Response.json({ ...candidate, playEvents: [] })), /Invalid owner chart/)

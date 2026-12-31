@@ -1,4 +1,4 @@
-import { open, writeFile } from 'node:fs/promises'
+import { open, readFile, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { isListenBrainzArt, isPublicChart, maxPublicChartBytes, publicChartFile } from '../src/domain/public-chart.ts'
 import type { PublicChart } from '../src/domain/public-chart.ts'
@@ -15,10 +15,30 @@ export function publicReleaseChart(chart: PublicChart): PublicChart {
   }
 }
 
-function parseChart(bytes: Uint8Array): PublicChart {
+export function addApprovedTitles(candidate: PublicChart, draft: PublicChart): PublicChart {
+  const albums = new Map(draft.catalog.map(item => [item.id, item]))
+  return {
+    ...candidate,
+    catalog: candidate.catalog.map(item => {
+      if (!item.artist || item.catalogTracks) return item
+      const source = albums.get(item.id)
+      if (!source || source.name !== item.name || source.artist !== item.artist) throw new Error('Chart mismatch.')
+      return source.playedTitles ? { ...item, playedTitles: source.playedTitles } : item
+    }),
+  }
+}
+
+function parseChart(bytes: Uint8Array, release = false): PublicChart {
   const chart: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+  if (release && typeof chart === 'object' && chart !== null && 'approvedPlayedTitles' in chart &&
+    chart.approvedPlayedTitles === true && 'chart' in chart && Object.keys(chart).length === 2 && isPublicChart(chart.chart)) {
+    if (chart.chart.catalog.some(item => (item.catalogTracks && item.playedTitles) || (item.artwork && isListenBrainzArt(item.artwork)))) {
+      throw new Error('Invalid shared title candidate.')
+    }
+    return chart.chart
+  }
   if (!isPublicChart(chart)) throw new Error('Invalid owner chart.')
-  return chart
+  return release ? checkPublicCandidate(chart) : chart
 }
 
 export async function fetchApprovedChart(source: string, request: typeof fetch = fetch): Promise<PublicChart> {
@@ -45,7 +65,10 @@ export async function fetchApprovedChart(source: string, request: typeof fetch =
     }
     chunks.push(value)
   }
-  const chart = parseChart(Buffer.concat(chunks))
+  return parseChart(Buffer.concat(chunks), true)
+}
+
+function checkPublicCandidate(chart: PublicChart) {
   if (chart.catalog.some((item) => item.playedTitles || (item.artwork && isListenBrainzArt(item.artwork)))) {
     throw new Error('The approved chart must be a prepared public candidate.')
   }
@@ -57,8 +80,15 @@ async function run() {
     const draft = await open('.owner-review/' + publicChartFile, 'r')
     try {
       if ((await draft.stat()).size > maxPublicChartBytes) throw new Error('Owner draft too large.')
-      const chart = publicReleaseChart(parseChart(await draft.readFile()))
-      await writeFile('.owner-review/public-candidate.json', JSON.stringify(chart), { mode: 0o600 })
+      const share = process.argv.includes('--share-played-titles')
+      const source = parseChart(await draft.readFile())
+      const chart = share
+        ? addApprovedTitles(checkPublicCandidate(parseChart(await readFile('.owner-review/public-candidate.json'))), source)
+        : publicReleaseChart(source)
+      const payload = JSON.stringify(share ? { approvedPlayedTitles: true, chart } : chart)
+      if (Buffer.byteLength(payload) > maxPublicChartBytes) throw new Error('Candidate too large.')
+      const file = share ? 'public-with-titles.json' : 'public-candidate.json'
+      await writeFile('.owner-review/' + file, payload, { mode: 0o600 })
       console.log('Public candidate saved for review.')
     } finally {
       await draft.close()
