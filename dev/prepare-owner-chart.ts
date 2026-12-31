@@ -8,7 +8,7 @@ import type { PublicChart } from '../src/domain/public-chart.ts'
 import { maxHistoryRows } from '../src/import/history-json.ts'
 import { readHistoryDirectory } from './private-history.ts'
 import { buildPublicChart } from './build-public-chart.ts'
-import { addCatalogTracklist, catalogRecommendations, discoveryRecordings, enrichCatalogEntry, enrichCatalogGenre, lookupMusicBrainzArtist, musicBrainzGenreVocabulary, providerSummary } from './catalog-providers.ts'
+import { refreshMusicBrainzAlbum, addCatalogTracklist, catalogRecommendations, discoveryRecordings, enrichCatalogEntry, enrichCatalogGenre, lookupMusicBrainzArtist, musicBrainzGenreVocabulary, providerSummary } from './catalog-providers.ts'
 import { addSpotifyCovers, creditedSpotifyAlbum, fetchSpotifyAlbumCredits, getSpotifyToken, spotifyCoverBatch, spotifyCredentials } from './spotify-cover.ts'
 import { ownerArtworkOrder } from './artwork-priority.ts'
 import { artistGridArtwork, fetchListenBrainzGrid, maxArtistGridBytes } from './listenbrainz-artwork.ts'
@@ -333,6 +333,27 @@ async function prepareDraft(path: string, signal?: AbortSignal) {
   }
   if (process.argv.includes('--genres')) {
     await refreshGenres(path, file, signal)
+    return
+  }
+  if (process.argv.includes('--album-catalog')) {
+    const draft: unknown = JSON.parse(await readFile(file, 'utf8'))
+    if (!isPublicChart(draft)) throw new Error('The existing review draft is invalid.')
+    const entries = new Map(draft.catalog.map(entry => [entry.id, entry]))
+    const focus = new Set(ownerArtworkOrder(draft, false))
+    const albums = ownerArtworkOrder(draft).map(id => entries.get(id)!)
+      .filter(entry => entry.artist && (focus.has(entry.id) || entry.exploreArtwork) && (!entry.artwork || !entry.catalogTracks))
+    let checked = 0
+    let failures = 0
+    for (const entry of albums.slice(0, 20)) {
+      if (await refreshMusicBrainzAlbum(entry) === 'unavailable') failures++
+      else failures = 0
+      checked++
+      if (failures >= 3) break
+      if (checked % 5 === 0) await saveDraft(file, draft)
+    }
+    await saveDraft(file, draft)
+    console.log(JSON.stringify({ checked, covers: draft.catalog.filter(e => e.artist && e.artwork).length,
+      tracklists: draft.catalog.filter(e => e.catalogTracks).length, providers: providerSummary() }))
     return
   }
   if (process.argv.includes('--tracklists')) {

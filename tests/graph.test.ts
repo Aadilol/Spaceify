@@ -5,9 +5,9 @@ import { constellationNodes, genreCells, hoursExtent, layoutGraph, supportsGenre
 import { isInk } from '../src/graph/dither.ts'
 import { buildDemoGraph, formatDuration, rediscoveryGap } from '../src/graph/model.ts'
 import { earlierPositions, recency, telescopeScene } from '../src/graph/exploration.ts'
-import { drawGraph, maxSatellites } from '../src/graph/draw.ts'
+import { advanceOrbit, drawGraph, satellitePoints } from '../src/graph/draw.ts'
 
-test('album artwork follows rank, fades on hover, and stays with its satellites on selection', () => {
+test('album artwork follows rank, fades on hover, and displays the parent cover for tracks and individual covers for albums', () => {
   const [top, second, background, missing] = buildDemoGraph(initialYear, 'Album').nodes
   const nodes = [top, second, background, missing]
   const graph = { nodes, edges: [{ source: top.id, target: second.id, strength: 1, kind: 'listened' as const }], complete: true as const }
@@ -15,9 +15,11 @@ test('album artwork follows rank, fades on hover, and stays with its satellites 
   const image = (id: string) => ({ id, naturalWidth: 100, naturalHeight: 100 }) as HTMLImageElement
   const catalog = new Map(nodes.slice(0, 3).map((node) => [node.id, image(node.id)]))
   const draws: { id: string; alpha: number }[] = []
+  const labels: { name: string; color: string; font: string; x: number; y: number; images: number }[] = []
   const fake = {
+    font: '', fillStyle: '',
     globalAlpha: 1,
-    clearRect() {}, fillRect() {}, strokeRect() {}, fillText() {},
+    clearRect() {}, fillRect() {}, strokeRect() {}, fillText(name: string, x: number, y: number) { labels.push({ name, x, y, images: draws.length, color: this.fillStyle, font: this.font }) },
     measureText(text: string) { return { width: text.length * 6 } },
     drawImage(item: HTMLImageElement) { draws.push({ id: item.id, alpha: Math.round(this.globalAlpha * 10) / 10 }) },
   }
@@ -30,7 +32,41 @@ test('album artwork follows rank, fades on hover, and stays with its satellites 
   draws.length = 0
   drawGraph(context, size, camera, telescopeScene(graph, 'Hours', 1, top.id), frame, 'Hours', false, 'Album',
     top, null, undefined, catalog, 0, 500)
-  assert.deepEqual(draws.map(({ id }) => id), [second.id, top.id, ...top.tracks.slice(0, maxSatellites).map(() => top.id)])
+  assert.ok(labels.some(label => label.name === top.name.toUpperCase() && label.font.includes('14px')))
+  assert.ok(labels.some(label => label.color === '#EB4F44' && label.font.includes('10px')))
+  const points = satellitePoints(size, { x: 400, y: 300 }, Array(24).fill(top))
+  assert.equal(new Set(points.map(({ point }) => JSON.stringify(point))).size, 24)
+  assert.deepEqual(draws.map(({ id }) => id), [second.id, top.id, ...top.tracks.map(() => top.id)])
+  draws.length = 0
+  labels.length = 0
+  drawGraph(context, size, camera, telescopeScene(graph, 'Hours', 1, top.id), frame, 'Hours', false, 'Artist',
+    top, null, undefined, catalog, 0, 500, { anchor: top.id, items: [second, background, missing], expansion: 1, angle: 0 })
+  assert.deepEqual(draws.map(({ id }) => id), [second.id, top.id, second.id, background.id])
+  draws.length = 0
+  assert.ok(labels.some(label => label.name === top.name.toUpperCase() && label.font.includes('14px')))
+  assert.ok(labels.some(label => label.name === second.name.toUpperCase() && label.color === '#EB4F44' && label.font.includes('10px')))
+  const fixedLabels = () => labels.filter(label => ['#65b3ff', '#9bb6d1'].includes(label.color))
+  const expected = fixedLabels()
+  assert.deepEqual(expected.map(label => [label.color, label.images]), [['#9bb6d1', 2], ['#65b3ff', 4]])
+  for (const angle of [0.55, 1.2, 2.6, 3.7, 5.1]) {
+    labels.length = 0
+    draws.length = 0
+    drawGraph(context, size, camera, telescopeScene(graph, 'Hours', 1, top.id), frame, 'Hours', false, 'Artist',
+      top, null, undefined, catalog, 0, 500, { anchor: top.id, items: [second, background, missing], expansion: 1, angle })
+    assert.deepEqual(fixedLabels(), expected)
+  }
+  draws.length = 0
+  frame.get(second.id)!.point = frame.get(top.id)!.point
+  drawGraph(context, size, camera, telescopeScene(graph, 'Hours', 1, second.id), frame, 'Hours', false, 'Album',
+    second, top.id, undefined, catalog, 1, 500, { anchor: second.id, items: [], expansion: 1, angle: 0 })
+  assert.deepEqual(draws.at(-1), { id: second.id, alpha: 1 })
+})
+
+test('orbits pause without accumulating time and resume from the displayed position', () => {
+  const angle = advanceOrbit(0, 100, false)
+  assert.ok(angle > 0)
+  assert.equal(advanceOrbit(angle, 5000, true), angle)
+  assert.equal(advanceOrbit(angle, 100, false), angle * 2)
 })
 
 test('albums are ranked by the selected year and keep stable identities', () => {

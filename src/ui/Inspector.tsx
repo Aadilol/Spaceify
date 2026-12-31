@@ -19,6 +19,7 @@ interface Props {
   expanded: boolean
   year: number
   scope: TimelineMode
+  detailView: View
   view: View
   demo: boolean
   showCatalogImages: boolean
@@ -74,7 +75,7 @@ function NodeDetails({ node, period, view, demo, showCatalogImages }: { node: Ma
   )
 }
 
-export function Inspector({ nodes, selected, focused, onExitFocus, onSelect, onMove, expanded, year, scope, view, demo, showCatalogImages, active, onPanel }: Props) {
+export function Inspector({ nodes, selected, focused, onExitFocus, onSelect, onMove, expanded, year, scope, view, detailView, demo, showCatalogImages, active, onPanel }: Props) {
   const [cursor, setCursor] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const id = useId()
@@ -175,8 +176,8 @@ export function Inspector({ nodes, selected, focused, onExitFocus, onSelect, onM
         aria-labelledby={`${id}-Details-tab`} id={`${id}-Details`} hidden={active !== 'Details'}>
         {expanded && active === 'Details' && (selected ? (
           <>
-            <div className="inspector-scope"><span>{view} details</span><span>{scope === 'through' ? `Through ${year}` : year}</span></div>
-            <NodeDetails key={`${selected.id}/${scope}/${year}`} node={selected} period={period} view={view} demo={demo} showCatalogImages={showCatalogImages} />
+            <div className="inspector-scope"><span>{detailView} details</span><span>{scope === 'through' ? `Through ${year}` : year}</span></div>
+            <NodeDetails key={`${selected.id}/${scope}/${year}`} node={selected} period={period} view={detailView} demo={demo} showCatalogImages={showCatalogImages} />
           </>
         ) : (
           <div className="inspector-empty">

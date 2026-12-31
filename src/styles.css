@@ -43,7 +43,7 @@ button:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 1
 .chart-focus { position: absolute; z-index: 1; left: var(--gutter); top: calc(var(--top) + var(--toolbar-height) + 12px); text-transform: uppercase; }
 .focus-label { display: grid; gap: 5px; padding: 7px 10px; background: var(--paper); border-left: 1px dotted var(--ink); }
 .focus-label span { font-size: .65rem; letter-spacing: .1em; }
-.focus-label strong { font-size: .85rem; color: #65b3ff; }
+.focus-label strong { font-size: .95rem; color: #65b3ff; }
 .focus-label, .focus-actions { max-width: min(284px, calc(100vw - 2 * var(--gutter))); }
 .focus-reason { font-size: .74rem; line-height: 1.5; text-transform: none; }
 .focus-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
@@ -175,3 +175,5 @@ button:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 1
   .timeline-years span:not(:first-child, :last-child, .current) { visibility: hidden; }
   .timeline-years { font-size: .64rem; }
 }
+
+.focus-actions select { max-width: 100%; color: var(--ink); background: var(--paper); border: 1px dotted currentColor; padding: 5px; font: inherit; font-size: .72rem; }

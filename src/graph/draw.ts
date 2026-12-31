@@ -11,6 +11,7 @@ export interface Camera { x: number; y: number; zoom: number }
 interface ArtworkBounds { screen: Point; extent: number }
 type ScreenNode = VisualNode & { screen: Point }
 interface LabelBounds { x: number; y: number; width: number; height: number }
+const satelliteRed = '#EB4F44'
 const selectedBlue = '#65b3ff'
 const relatedBlue = '#9bb6d1'
 
@@ -32,14 +33,27 @@ export function nodePhase(id: string): number {
   return (hash % 360) * Math.PI / 180
 }
 
-export const maxSatellites = 6
+export const maxSatellites = 24
+export type Satellite = ListeningTrack | MapNode
+export interface Orbit { anchor: string; items: Satellite[]; expansion: number; angle: number }
 
-export function satellitePoints(size: Size, center: Point, tracks: ListeningTrack[]) {
+export function advanceOrbit(angle: number, elapsedMs: number, paused: boolean) {
+  return paused ? angle : (angle + Math.min(200, Math.max(0, elapsedMs)) * 2 * Math.PI / 90_000) % (2 * Math.PI)
+}
+
+export function satelliteImageId(item: Satellite, anchor: string) {
+  return 'kind' in item ? item.id : anchor
+}
+
+export function satellitePoints(size: Size, center: Point, tracks: Satellite[], expansion = 1, rotation = 0) {
   const visible = tracks.slice(0, maxSatellites)
+  const radius = Math.min(size.width * 0.39, size.height * 0.29, 210)
   return visible.map((track, index) => {
-    const angle = index / visible.length * Math.PI * 2 - 0.82
-    const radius = Math.min(size.width * 0.235, 133) * (index % 2 ? 0.83 : 1)
-    return { track, point: { x: center.x + Math.cos(angle) * radius, y: center.y + Math.sin(angle) * radius * 0.76 } }
+    const outer = index >= 8
+    const count = outer ? visible.length - 8 : Math.min(8, visible.length)
+    const angle = rotation + (index - (outer ? 7.5 : 0)) / count * Math.PI * 2 - 0.82
+    const distance = (outer ? radius : Math.min(133, radius * (visible.length > 8 ? 0.55 : 0.86))) * expansion
+    return { track, point: { x: center.x + Math.cos(angle) * distance, y: center.y + Math.sin(angle) * distance * 0.84 } }
   })
 }
 
@@ -53,10 +67,6 @@ export function satelliteSide(scale: number) {
 
 export function artworkForNode(node: MapNode, catalog: ReadonlyMap<string, HTMLImageElement>) {
   return node.recommendation ? undefined : catalog.get(node.id)
-}
-
-export function artworkForTrack(view: View, focus: MapNode, catalog: ReadonlyMap<string, HTMLImageElement>) {
-  return view === 'Album' ? catalog.get(focus.id) : undefined
 }
 
 function drawArtwork(context: CanvasRenderingContext2D, point: Point, side: number, active: boolean, image: HTMLImageElement) {
@@ -188,9 +198,29 @@ function write(context: CanvasRenderingContext2D, text: string, x: number, y: nu
   context.fillStyle = ink
 }
 
-function annotation(context: CanvasRenderingContext2D, size: Size, point: Point, text: string, detail?: string, extent = 0,
-  nearbyArt: ArtworkBounds[] = [], labelColor: string = ink, occupied?: LabelBounds[]) {
-  context.font = `${detail ? 'bold ' : ''}${size.width < 560 ? 10 : 12}px ${mono}`
+function satelliteCaption(context: CanvasRenderingContext2D, size: Size, point: Point, extent: number,
+  title: string, count: number, artwork: ArtworkBounds[], occupied: LabelBounds[]) {
+  context.font = '10px ' + mono
+  const limit = Math.min(size.width * 0.32, count > 8 ? 94 : 156)
+  const name = Array.from(title.toUpperCase())
+  const fullWidth = context.measureText(name.join('')).width
+  const text = fullWidth <= limit ? title : name.slice(0, Math.max(1, Math.floor(name.length * limit / fullWidth) - 1)).join('') + '…'
+  const width = context.measureText(text.toUpperCase()).width + 4
+  const x = Math.round(Math.max(4, Math.min(size.width - width - 4, point.x - width / 2)))
+  for (const y of [Math.round(point.y - extent - 19), Math.round(point.y + extent + 5)]) {
+    if (y < 0 || y + 14 > size.height) continue
+    if (occupied.some(b => x < b.x + b.width && x + width > b.x && y < b.y + b.height && y + 14 > b.y)) continue
+    if (artwork.some(a => x < a.screen.x + a.extent && x + width > a.screen.x - a.extent &&
+      y < a.screen.y + a.extent && y + 14 > a.screen.y - a.extent)) continue
+    write(context, text, x + 2, y + 1, satelliteRed)
+    occupied.push({ x, y, width, height: 14 })
+    return
+  }
+}
+
+function layoutAnnotation(context: CanvasRenderingContext2D, size: Size, point: Point, text: string, detail?: string, extent = 0,
+  nearbyArt: ArtworkBounds[] = [], labelColor: string = ink, occupied?: LabelBounds[], fontSize = size.width < 560 ? 10 : 12) {
+  context.font = `${detail ? 'bold ' : ''}${fontSize}px ${mono}`
   const labelLimit = Math.min(size.width - 24, 265)
   if (context.measureText(text.toUpperCase()).width > labelLimit) {
     const characters = Array.from(text)
@@ -220,14 +250,18 @@ function annotation(context: CanvasRenderingContext2D, size: Size, point: Point,
     })))) ?? placements.find((candidate) => !occupied?.some((other) => overlaps(candidate, other)))
   if (!place) return
   occupied?.push(place)
-  const { x, y, side } = place
-  const elbow = { x: point.x + side * (19 + extent), y: y + 5 }
-  line(context, { x: point.x + side * (6 + extent), y: point.y }, elbow, 1.5)
-  line(context, elbow, { x: point.x + side * (32 + extent), y: elbow.y }, 1.5)
-  write(context, text, x, y, labelColor)
-  if (detail) {
-    context.font = `11px ${mono}`
-    write(context, detail, x, y + 15)
+  const font = context.font
+  return () => {
+    context.font = font
+    const { x, y, side } = place
+    const elbow = { x: point.x + side * (19 + extent), y: y + 5 }
+    line(context, { x: point.x + side * (6 + extent), y: point.y }, elbow, 1.5)
+    line(context, elbow, { x: point.x + side * (32 + extent), y: elbow.y }, 1.5)
+    write(context, text, x, y, labelColor)
+    if (detail) {
+      context.font = `11px ${mono}`
+      write(context, detail, x, y + 15)
+    }
   }
 }
 
@@ -235,7 +269,7 @@ export function drawGraph(
   context: CanvasRenderingContext2D, size: Size, camera: Camera, scene: TelescopeScene,
   frame: Map<string, VisualNode>, mode: LayoutMode, demo: boolean, imageView?: View, focus?: MapNode, hover?: string | null,
   trails?: { positions: YearTrails; age: number }, catalog = new Map<string, HTMLImageElement>(),
-  hoverFade = 0, twinkleTime?: number,
+  hoverFade = 0, twinkleTime?: number, orbit?: Orbit,
 ) {
   context.clearRect(0, 0, size.width, size.height)
   const view = projection(size, camera)
@@ -259,7 +293,7 @@ export function drawGraph(
       context.fillRect(Math.round(screen.x), Math.round(screen.y), 1, 1)
       continue
     }
-    visible.set(id, { ...item, screen })
+    visible.set(id, { ...item, node: focus?.id === id ? focus : item.node, screen })
   }
   const isDim = (id: string) => scene.emphasis.size > 0 && !scene.emphasis.has(id)
   if (trails) {
@@ -299,9 +333,10 @@ export function drawGraph(
   drawEdges(true)
 
   const engaged = focus && visible.get(focus.id)
-  const satellites = engaged && !isDim(engaged.node.id) ? satellitePoints(size, engaged.screen, engaged.node.tracks) : []
-  if (engaged) {
-    for (const { point } of satellites) line(context, engaged.screen, point, 5)
+  const origin = orbit ? visible.get(orbit.anchor) : engaged
+  const satellites = origin ? satellitePoints(size, origin.screen, orbit?.items ?? origin.node.tracks, orbit?.expansion, orbit?.angle) : []
+  if (origin) {
+    for (const { point } of satellites) line(context, origin.screen, point, 5)
   }
   const primaryByGenre = new Map<string, ArtworkBounds>()
   const nearbyArt: ArtworkBounds[] = []
@@ -316,7 +351,9 @@ export function drawGraph(
     if (image) {
       nearbyArt.push({ screen: item.screen, extent: side / 2 })
       imageExtents.set(item.node.id, side / 2)
-      artwork.push({ item, image })
+      // The artwork pass paints in reverse rank order.
+      if (item === engaged) artwork.unshift({ item, image })
+      else artwork.push({ item, image })
     } else star(context, item, item.screen, view.scale, active, dim)
     const genre = genreGroup(item.node)
     if (!focus && mode === 'Genre' && item.node.kind === 'listened' && !primaryByGenre.has(genre)) {
@@ -328,9 +365,9 @@ export function drawGraph(
       const { item, image } = artwork[index]
       const { node } = item
       const extent = imageExtents.get(node.id)!
-      context.globalAlpha = hover === node.id ? 1 : 1 - hoverFade * 0.8
+      context.globalAlpha = item === engaged || hover === node.id ? 1 : 1 - hoverFade * 0.8
       if (node.rediscoveredAfter && !isDim(node.id)) comet(context, Math.round(item.screen.x), Math.round(item.screen.y), extent)
-      drawArtwork(context, item.screen, extent * 2, node.id === scene.focus, image)
+      drawArtwork(context, item.screen, extent * 2, item === engaged, image)
     }
     context.globalAlpha = 1
   }
@@ -338,52 +375,67 @@ export function drawGraph(
     const hovered = hover ? visible.get(hover)?.node : undefined
     const hoveredGenre = hovered ? genreGroup(hovered) : undefined
     for (const [genre, { screen, extent }] of primaryByGenre) {
-      if (genre !== hoveredGenre) annotation(context, size, screen, genreGroupLabel(genre), undefined, extent, nearbyArt)
+      if (genre !== hoveredGenre) layoutAnnotation(context, size, screen, genreGroupLabel(genre), undefined, extent, nearbyArt)?.()
     }
   }
 
-  const trackImage = imageView && focus && artworkForTrack(imageView, focus, catalog)
-  const trackSide = trackImage ? satelliteSide(view.scale) : 0
-  const occupied: LabelBounds[] = []
-  for (const { track, point } of satellites) {
-    const active = track.id === hover
-    if (trackImage) {
-      context.globalAlpha = active ? 1 : 1 - hoverFade * 0.8
-      drawArtwork(context, point, trackSide, active, trackImage)
-      context.globalAlpha = 1
-    } else context.fillRect(Math.round(point.x) - 1, Math.round(point.y) - 1, 3, 3)
-    if (active) {
-      if (!trackSide) ring(context, point, 7)
-      annotation(context, size, point, track.name, track.catalog ? 'Catalog track' : track.sharedTitle ? 'Shared track title' :
-        track.milliseconds !== undefined ? formatExactDuration(track.milliseconds) : `${track.events} ${eventUnit}`,
-        trackSide / 2, nearbyArt, ink, occupied)
-    } else if (size.width >= 720) {
-      context.font = `10px ${mono}`
-      const x = point.x + 7 + trackSide / 2
-      const y = point.y + 5
-      write(context, track.name, x, y)
-      occupied.push({ x: x - 2, y: y - 1, width: context.measureText(track.name.toUpperCase()).width + 4, height: 14 })
-    }
-  }
-
-  const drawLabel = (item: ScreenNode, summary: boolean, color: string, occupied?: LabelBounds[]) => {
+  const layoutLabel = (item: ScreenNode, summary: boolean, color: string, occupied?: LabelBounds[]) => {
     const { node, screen } = item
     const detail = !summary ? undefined : node.kind === 'discovery' ? discoveryLabel(node) : node.publicBand !== undefined
       ? formatPublicBand(node.publicBand, node.publicBandYears) : `${node.events.toLocaleString('en-US')} ${eventUnit}`
-    annotation(context, size, screen, node.name, detail, imageExtents.get(node.id),
-      nearbyArt, color, occupied)
+    return layoutAnnotation(context, size, screen, node.name, detail, imageExtents.get(node.id),
+      nearbyArt, color, occupied, item === engaged ? (size.width < 560 ? 12 : 14) : undefined)
   }
+  // Reserve the selected name first, but paint it above the moving satellites.
+  const occupied: LabelBounds[] = []
+  const paintSelected = engaged ? layoutLabel(engaged, true, selectedBlue, occupied) : undefined
+  const relatedBounds = [...occupied]
   if (engaged) {
-    drawLabel(engaged, true, selectedBlue, occupied)
     const related = [...scene.emphasis].filter((id) => id !== focus?.id).sort((a, b) => Number(b === hover) - Number(a === hover))
     for (const id of related) {
       const item = visible.get(id)
       if (item && item.screen.x >= 0 && item.screen.x <= size.width && item.screen.y >= 0 && item.screen.y <= size.height) {
-        drawLabel(item, id === hover, relatedBlue, occupied)
+        layoutLabel(item, id === hover, relatedBlue, relatedBounds)?.()
       }
     }
   } else if (!focus && hover) {
     const item = visible.get(hover)
-    if (item) drawLabel(item, true, selectedBlue)
+    if (item) layoutLabel(item, true, selectedBlue)?.()
   }
+
+  const captions = []
+  for (const { track, point } of satellites) {
+    const album = 'kind' in track
+    const trackImage = imageView && origin && catalog.get(satelliteImageId(track, origin.node.id))
+    const trackSide = trackImage ? satelliteSide(view.scale) : 0
+    const active = track.id === hover
+    const centerExtent = engaged && imageExtents.get(engaged.node.id)
+    if (engaged && centerExtent && Math.max(Math.abs(point.x - engaged.screen.x), Math.abs(point.y - engaged.screen.y)) < centerExtent + trackSide / 2 + 4) continue
+    nearbyArt.push({ screen: point, extent: trackSide / 2 + 4 })
+    captions.push({ track, point, trackSide, active })
+    if (trackImage) {
+      context.globalAlpha = active ? 1 : 1 - hoverFade * 0.8
+      drawArtwork(context, point, trackSide, active, trackImage)
+      context.globalAlpha = 1
+    } else if (album) {
+      const x = Math.round(point.x), y = Math.round(point.y)
+      context.fillRect(x - 4, y, 9, 1)
+      context.fillRect(x, y - 4, 1, 9)
+      context.fillRect(x - 1, y - 1, 3, 3)
+    } else context.fillRect(Math.round(point.x) - 1, Math.round(point.y) - 1, 3, 3)
+  }
+
+  for (const { track, point, trackSide, active } of captions.sort((a, b) => Number(b.active) - Number(a.active))) {
+    const album = 'kind' in track
+    if (active) {
+      if (!trackSide) ring(context, point, 7)
+      layoutAnnotation(context, size, point, track.name, album ? 'Album · Select to explore' : track.catalog ? 'Catalog track' : track.sharedTitle ? 'Shared track title' :
+        track.milliseconds !== undefined ? formatExactDuration(track.milliseconds) : `${track.events} ${eventUnit}`,
+        trackSide / 2, nearbyArt, satelliteRed, occupied, 10)?.()
+    } else if (!orbit || orbit.expansion > 0.9) {
+      satelliteCaption(context, size, point, trackSide / 2, track.name, satellites.length, nearbyArt, occupied)
+    }
+  }
+
+  paintSelected?.()
 }

@@ -153,6 +153,10 @@ function Chart({ archive, onHistory, artworkTracks, knownArtwork }: ChartProps) 
   const [year, setYear] = useState(archive.firstYearShown)
   const [mode, setMode] = useState<LayoutMode>('Hours')
   const [selection, setSelection] = useState<string | null>(null)
+  const [album, setAlbum] = useState<MapNode>()
+  const [albumPage, setAlbumPage] = useState(0)
+  const [trackPage, setTrackPage] = useState(0)
+  const [trackId, setTrackId] = useState<string>()
   const [focusId, setFocusId] = useState<string | null>(null)
   const [suggestionSeed, setSuggestionSeed] = useState<string | null>(null)
   const [panel, setPanel] = useState<Panel>('Stars')
@@ -173,8 +177,27 @@ function Chart({ archive, onHistory, artworkTracks, knownArtwork }: ChartProps) 
     if (members.has(focusedAlbum.id) && [...albumLinks].every((id) => members.has(id))) return overview
     return curatedGraph(full, archive.publicChart, new Set([focusedAlbum.id, ...albumLinks]))
   }, [density, focusedAlbum, full, overview, albumLinks, archive, view, suggestionSeed])
-  const selected = graph.nodes.find((node) => node.id === selection)
-  const focus = graph.nodes.find((node) => node.id === focusId)
+  const selected = album ?? graph.nodes.find((node) => node.id === selection)
+  const anchor = graph.nodes.find((node) => node.id === focusId)
+  const focus = album ?? anchor
+  const artistOrbit = view === 'Artist' && !album && anchor?.kind === 'listened'
+  const albums = useMemo(() => {
+    if (view !== 'Artist' || anchor?.kind !== 'listened') return []
+    const name = anchor.name.trim().normalize('NFC').toLowerCase()
+    return archive.graphAt(year, 'Album', scope).nodes.filter(node =>
+      node.kind === 'listened' && node.artistName?.trim().normalize('NFC').toLowerCase() === name)
+  }, [archive, year, scope, view, anchor])
+  const satellites = artistOrbit ? albums : focus?.tracks
+  const page = artistOrbit ? albumPage : trackPage
+  const setPage = artistOrbit ? setAlbumPage : setTrackPage
+  const offset = page * maxSatellites
+  const orbit = useMemo(() => satellites?.slice(offset, offset + maxSatellites) ?? [], [satellites, offset])
+  const track = focus?.tracks.find(item => item.id === trackId)
+  const canvasFocus = useMemo(() => album && anchor ? { ...album, id: anchor.id } : anchor, [album, anchor])
+  const eligibleAlbums = useMemo(() => density === 'Explore' && showImages && albums.length
+    ? archive.exploreArtworkIds?.('Album') : undefined, [archive, density, showImages, albums])
+  const albumImages = useMemo(() => !showImages ? [] : (album ? [album] : albums.slice(offset, offset + maxSatellites))
+    .filter(node => density === 'Focus' || eligibleAlbums?.has(node.id)), [album, albums, offset, density, eligibleAlbums, showImages])
   const exploreArtwork = useMemo(() => density === 'Explore' && showImages ? archive.exploreArtworkIds?.(view) : undefined,
     [archive, density, showImages, view])
   const artworkNodes = useMemo(() => !showImages ? [] : density === 'Focus' ? graph.nodes :
@@ -187,12 +210,21 @@ function Chart({ archive, onHistory, artworkTracks, knownArtwork }: ChartProps) 
     const annual = curatedGraph(archive.graphAt(year, view, 'year')).nodes
     return [...annual, ...graph.nodes]
   }, [archive, artworkTracks, showImages, artworkConsent, graph, density, artworkTarget, scope, view, year])
-  const { byNode: resolvedArtwork, status: artworkStatus } = useCatalogArtwork(artworkNodes, priority, view, knownArtwork, artworkTracks,
+  const imageNodes = useMemo(() => [...albumImages, ...artworkNodes], [albumImages, artworkNodes])
+  const { byNode: resolvedArtwork, status: artworkStatus } = useCatalogArtwork(imageNodes, priority, view, knownArtwork, artworkTracks,
     showImages && artworkConsent === true)
+  const canvasArt = useMemo(() => {
+    if (!album || !anchor) return resolvedArtwork
+    const images = new Map(resolvedArtwork)
+    images.delete(anchor.id)
+    const art = images.get(album.id)
+    if (art) images.set(anchor.id, art)
+    return images
+  }, [album, anchor, resolvedArtwork])
   const artFor = (node?: MapNode) => node ? resolvedArtwork.get(node.id) : undefined
   const selectedArt = artFor(selected)
   const focusArt = artFor(focus)
-  const focusedIds = useMemo(() => focus ? focusNeighborhood(graph, focus.id, albumLinks) : undefined, [graph, focus, albumLinks])
+  const focusedIds = useMemo(() => anchor ? focusNeighborhood(graph, anchor.id, albumLinks) : undefined, [graph, anchor, albumLinks])
   const indexNodes = useMemo(() => focusedIds ? graph.nodes.filter((node) => focusedIds.has(node.id)) : graph.nodes, [graph, focusedIds])
   const canGroup = supportsGenre(overview)
   const played = overview.nodes.filter((node) => node.kind === 'listened').length
@@ -205,9 +237,28 @@ function Chart({ archive, onHistory, artworkTracks, knownArtwork }: ChartProps) 
 
   const exitFocus = useCallback(() => {
     stopPreview()
+    setAlbum(undefined)
+    setTrackId(undefined)
+    setAlbumPage(0)
+    setTrackPage(0)
     setFocusId(null)
     setSuggestionSeed(null)
   }, [stopPreview])
+  const back = useCallback(() => {
+    if (!album) return exitFocus()
+    stopPreview()
+    setTrackId(undefined)
+    setTrackPage(0)
+    setAlbum(undefined)
+  }, [album, exitFocus, stopPreview])
+
+  function openSatellite(id: string) {
+    stopPreview()
+    void play('inspect')
+    if (artistOrbit) setAlbum(albums.find(item => item.id === id))
+    else setTrackId(id)
+  }
+
   const turnZoom = useCallback(() => { void play('zoom') }, [play])
 
   useEffect(() => {
@@ -217,16 +268,20 @@ function Chart({ archive, onHistory, artworkTracks, knownArtwork }: ChartProps) 
       if (expanded) {
         setExpanded(false)
         toggle.current?.focus()
-      } else exitFocus()
+      } else back()
     }
     window.addEventListener('keydown', dismiss)
     return () => window.removeEventListener('keydown', dismiss)
-  }, [expanded, focusId, exitFocus])
+  }, [expanded, focusId, back])
 
   function select(id: string) {
     if (focusedIds && !focusedIds.has(id)) return
     audio.stopPreview()
     void audio.play('inspect')
+    setAlbum(undefined)
+    setAlbumPage(0)
+    setTrackPage(0)
+    setTrackId(undefined)
     setSelection(id)
     setFocusId(id)
     if (view === 'Artist' && archive.artistSuggestions && graph.nodes.some((node) => node.id === id && node.kind === 'listened')) setSuggestionSeed(id)
@@ -234,12 +289,10 @@ function Chart({ archive, onHistory, artworkTracks, knownArtwork }: ChartProps) 
 
   function changeView(next: View) {
     if (view === next) return
-    audio.stopPreview()
     void audio.play('rocker')
     setView(next)
     setSelection(null)
-    setFocusId(null)
-    setSuggestionSeed(null)
+    exitFocus()
   }
 
   function changeMode(next: LayoutMode) {
@@ -258,21 +311,17 @@ function Chart({ archive, onHistory, artworkTracks, knownArtwork }: ChartProps) 
   }
 
   function changeYear(next: number) {
-    audio.stopPreview()
     const full = archive.graphAt(next, view, scope)
     const nextGraph = density === 'Focus' ? curatedGraph(full, archive.publicChart) : full
     setYear(next)
     if (!nextGraph.nodes.some((node) => node.id === selection)) setSelection(null)
-    setFocusId(null)
-    setSuggestionSeed(null)
+    exitFocus()
   }
 
   function changeScope(next: TimelineMode) {
     if (scope === next) return
-    stopPreview()
     setSelection(null)
-    setFocusId(null)
-    setSuggestionSeed(null)
+    exitFocus()
     setScope(next)
   }
 
@@ -298,15 +347,26 @@ function Chart({ archive, onHistory, artworkTracks, knownArtwork }: ChartProps) 
         {focus && <>
           <div className="focus-label" role="status"><span>{focus.kind === 'listened' && canGroup ? genreGroupLabel(genreGroup(focus)) : focus.genre ?? 'Star'}</span><strong>{focus.name}</strong>
             {focus.kind === 'discovery' && <span>{discoveryLabel(focus)}</span>}
-            {focus.tracks.length > 0 && <span>{Math.min(maxSatellites, focus.tracks.length)}{focus.tracks.length > maxSatellites ? ` of ${focus.tracks.length}` : ''} {focus.tracks[0].catalog ? 'catalog tracks' : focus.tracks[0].sharedTitle ? 'shared tracks' : 'tracks'}</span>}
+            {satellites && satellites.length > 0 && <span>{satellites.length} {artistOrbit ? 'albums' : focus.tracks[0]?.catalog ? 'catalog tracks' : focus.tracks[0]?.sharedTitle ? 'shared tracks' : 'tracks'}</span>}
+            {track && <span>{track.name}{track.milliseconds !== undefined ? ' · ' + formatExactDuration(track.milliseconds) : track.catalog || track.sharedTitle ? '' : ' · ' + track.events + ' plays'}</span>}
             {focus.publicBand !== undefined && <span>{formatPublicBand(focus.publicBand, focus.publicBandYears)} listened</span>}
             {!archive.demo && focus.kind === 'listened' && focus.publicBand === undefined &&
               <span>{formatExactDuration(focus.minutes * 60_000)} listened</span>}
-            {view === 'Album' && focus.publicBand !== undefined && !focus.tracks.length && <span>No track titles available</span>}
+            {(album || view === 'Album') && focus.publicBand !== undefined && !focus.tracks.length && <span>No track titles available</span>}
             {focus.rediscoveredAfter && <span>Rediscovered after {focus.rediscoveredAfter} quiet years</span>}
             {focus.reason && <p className="focus-reason">{focus.reason}</p>}
           </div>
           <div className="focus-actions">
+            {album && <button className="plain-button" onClick={back}>Back to {anchor?.name}</button>}
+            {satellites && satellites.length > maxSatellites && <>
+              <button className="plain-button" disabled={!page} onClick={() => { setPage(page - 1); setTrackId(undefined) }}>Previous</button>
+              <span>{page + 1} / {Math.ceil(satellites.length / maxSatellites)}</span>
+              <button className="plain-button" disabled={offset + maxSatellites >= satellites.length} onClick={() => { setPage(page + 1); setTrackId(undefined) }}>Next</button>
+            </>}
+            {artistOrbit && albums.length > 0 && <select aria-label="Explore album" value="" onChange={event => openSatellite(event.target.value)}>
+              <option value="" disabled>Explore album</option>
+              {albums.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>}
             {archive.demo && focus.kind === 'listened' && <button className="plain-button" type="button" onClick={() => {
               if (audio.playing) audio.stopPreview()
               else void audio.play('preview', focus.tone)
@@ -316,7 +376,7 @@ function Chart({ archive, onHistory, artworkTracks, knownArtwork }: ChartProps) 
               <button className="plain-button" type="button" onClick={() => { setPanel('Details'); setExpanded(true) }}>Spotify player</button>
             </>}
             {focus.recommendation && <SuggestedLink node={focus} />}
-            {showImages && isSpotifyArtwork(focusArt) && <SpotifyArtworkCredit href={focusArt.source} album={view === 'Album'} artist={view === 'Artist'} />}
+            {showImages && isSpotifyArtwork(focusArt) && <SpotifyArtworkCredit href={focusArt.source} album={Boolean(album) || view === 'Album'} artist={view === 'Artist' && !album} />}
             {focus.tracks.length > 0 && !archive.demo && <button className="plain-button" type="button" onClick={() => {
               setPanel('Details')
               setExpanded(true)
@@ -325,11 +385,11 @@ function Chart({ archive, onHistory, artworkTracks, knownArtwork }: ChartProps) 
         </>}
       </div>
       <Inspector expanded={expanded} nodes={indexNodes} selected={selected && selectedArt ? { ...selected, artwork: selectedArt } : selected} focused={Boolean(focus)} onExitFocus={exitFocus} onSelect={(id) => { select(id); setPanel('Details') }}
-        onMove={() => { void audio.play('move') }} year={year} scope={scope} view={view} demo={archive.demo}
-        showCatalogImages={showImages && (density === 'Focus' || Boolean(selected && exploreArtwork?.has(selected.id)))}
+        onMove={() => { void audio.play('move') }} year={year} scope={scope} view={view} detailView={album ? 'Album' : view} demo={archive.demo}
+        showCatalogImages={showImages && (density === 'Focus' || Boolean(selected && (album ? eligibleAlbums : exploreArtwork)?.has(selected.id)))}
         active={panel} onPanel={setPanel} />
-      <GraphCanvas graph={graph} overview={overview} archive={archive} mode={graphMode} density={density} year={year} scope={scope} view={view} focus={focus} focusedIds={focusedIds} albumLinks={albumLinks} showImages={showImages} resolvedArtwork={resolvedArtwork} onZoom={turnZoom}
-        onSelect={(id) => { select(id); setExpanded(false) }} onExitFocus={exitFocus} />
+      <GraphCanvas graph={graph} overview={overview} archive={archive} mode={graphMode} density={density} year={year} scope={scope} view={view} focus={canvasFocus} nested={Boolean(album)} orbit={orbit} onSatellite={openSatellite} focusedIds={focusedIds} albumLinks={albumLinks} showImages={showImages} resolvedArtwork={canvasArt} onZoom={turnZoom}
+        onSelect={(id) => { select(id); setExpanded(false) }} onExitFocus={back} />
       <footer className="atlas-footer">
         <div className="chart-key">
           <div className="legend" role="group" aria-label="Star chart legend">

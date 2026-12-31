@@ -3,8 +3,8 @@ import type { KeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
 import type { Point } from '../domain/listening.ts'
 import type { CatalogArt } from '../domain/public-chart.ts'
 import type { MapArchive } from '../graph/archive.ts'
-import { artworkForNode, artworkForTrack, artworkSide, drawGraph, nodePhase, projection, satellitePoints, satelliteSide, screenPoint } from '../graph/draw.ts'
-import type { Camera, Size, VisualNode } from '../graph/draw.ts'
+import { advanceOrbit, satelliteImageId, artworkForNode, artworkSide, drawGraph, nodePhase, projection, satellitePoints, satelliteSide, screenPoint } from '../graph/draw.ts'
+import type { Camera, Orbit, Satellite, Size, VisualNode } from '../graph/draw.ts'
 import { constellationNodes, denseMapSize, genreCells, genreGroup, layoutGraph } from '../graph/layout.ts'
 import type { GenreCell } from '../graph/layout.ts'
 import { earlierPositions, recency, telescopeScene } from '../graph/exploration.ts'
@@ -23,7 +23,7 @@ interface Drag {
   start: Point
   camera: Camera
   id?: string
-  satellite: boolean
+  satellite?: string
   offset: Point
   cell?: GenreCell
   moved: boolean
@@ -59,6 +59,9 @@ interface Props {
   view: View
   showImages: boolean
   resolvedArtwork?: ReadonlyMap<string, CatalogArt>
+  nested: boolean
+  orbit: Satellite[]
+  onSatellite: (id: string) => void
   focus?: MapNode
   focusedIds?: ReadonlySet<string>
   albumLinks: ReadonlySet<string>
@@ -67,18 +70,39 @@ interface Props {
   onZoom: () => void
 }
 
-export function GraphCanvas({ graph, overview, archive, mode, density, year, scope, view, showImages, resolvedArtwork, focus, focusedIds, albumLinks, onSelect, onExitFocus, onZoom }: Props) {
+function satelliteAt(point: Point, star: VisualNode, ring: Orbit, camera: Camera, size: Size, images: ReadonlyMap<string, HTMLImageElement>) {
+  if (ring.expansion < 0.5) return
+  const projected = projection(size, camera)
+  const center = screenPoint(star.point, projected)
+  const reach = Math.max(10, satelliteSide(projected.scale) / 2 + 2)
+  return satellitePoints(size, center, ring.items, ring.expansion, ring.angle).find(item =>
+    images.has(satelliteImageId(item.track, ring.anchor))
+      ? Math.max(Math.abs(item.point.x - point.x), Math.abs(item.point.y - point.y)) <= reach
+      : distance(item.point, point) < 10)?.track
+}
+
+export function GraphCanvas({ graph, overview, archive, mode, density, year, scope, view, showImages, resolvedArtwork, focus, orbit, nested, onSatellite, focusedIds, albumLinks, onSelect, onExitFocus, onZoom }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const frame = useRef(new Map<string, VisualNode>())
   const stillFrame = useRef(new Map<string, VisualNode>())
   const size = useRef<Size>({ width: 0, height: 0 })
   const pins = useRef(new Map<string, Point>())
   const camera = useRef(homeCamera)
+  const orbitFrame = useRef<Orbit | undefined>(undefined)
+  const previousRing = useRef<Orbit | undefined>(undefined)
+  const artistCamera = useRef<{ id: string; camera: Camera } | null>(null)
+  const orbitStart = useRef(0)
+  useLayoutEffect(() => {
+    orbitStart.current = performance.now()
+    previousRing.current = orbitFrame.current
+    orbitFrame.current = focus ? { anchor: focus.id, items: orbit, expansion: 0, angle: 0 } : undefined
+  }, [focus, orbit])
   const overviewCamera = useRef<Camera | null>(null)
   const drag = useRef<Drag | null>(null)
   const pointers = useRef(new Map<number, Point>())
   const pinch = useRef<{ camera: Camera; center: Point; distance: number } | null>(null)
   const invalidate = useRef(() => {})
+  const mouse = useRef<Point | null>(null)
   const hover = useRef<string | null>(null)
   const visibleStars = useRef(new Set<string>())
   const artworkCache = useRef(new Map<string, HTMLImageElement | null>())
@@ -94,18 +118,32 @@ export function GraphCanvas({ graph, overview, archive, mode, density, year, sco
   const previousLayout = useRef<typeof layout | null>(null)
   const isEmpty = graph.nodes.length === 0
 
+  const flight = useRef<{ from: Camera; to: Camera; start: number } | null>(null)
+  const easeCamera = useCallback((to: Camera) => {
+    if (window.matchMedia(motionQuery).matches) {
+      flight.current = null
+      camera.current = to
+    } else {
+      flight.current = { from: camera.current, to, start: performance.now() }
+    }
+    invalidate.current()
+  }, [])
+
   const updateCamera = useCallback((next: Camera) => {
+    flight.current = null
     camera.current = next
     invalidate.current()
   }, [])
 
   const clearHover = useCallback(() => {
+    mouse.current = null
     hover.current = null
     setHovered(false)
     invalidate.current()
   }, [])
 
   const resetLayout = useCallback(() => {
+    artistCamera.current = null
     pins.current.clear()
     overviewCamera.current = null
     clearHover()
@@ -130,7 +168,8 @@ export function GraphCanvas({ graph, overview, archive, mode, density, year, sco
     if (!rect) return
     clearHover()
     if (!focus) {
-      if (overviewCamera.current) updateCamera(overviewCamera.current)
+      artistCamera.current = null
+      if (overviewCamera.current) easeCamera(overviewCamera.current)
       overviewCamera.current = null
       return
     }
@@ -141,6 +180,19 @@ export function GraphCanvas({ graph, overview, archive, mode, density, year, sco
     overviewCamera.current ??= camera.current
     const narrow = rect.width < 660
     const zoom = Math.max(dense ? 3.3 : narrow ? 2.45 : 2.12, overviewCamera.current.zoom)
+    if (nested) {
+      artistCamera.current ??= { id: focus.id, camera: flight.current?.to ?? camera.current }
+      const close = Math.max(zoom, artistCamera.current.camera.zoom) * 1.48
+      const { scale } = projection(rect, { ...homeCamera, zoom: close })
+      easeCamera({ x: -point.x * scale, y: -point.y * scale, zoom: close })
+      return
+    }
+    const parent = artistCamera.current
+    artistCamera.current = null
+    if (parent?.id === focus.id) {
+      easeCamera(parent.camera)
+      return
+    }
     if (graph.complete && albumLinks.size) {
       const bounds = { left: point.x, right: point.x, top: point.y, bottom: point.y }
       for (const id of albumLinks) {
@@ -155,7 +207,7 @@ export function GraphCanvas({ graph, overview, archive, mode, density, year, sco
       const fitted = Math.min(zoom, rect.width * 0.82 / (Math.max(1, bounds.right - bounds.left) * baseScale),
         rect.height * 0.66 / (Math.max(1, bounds.bottom - bounds.top) * baseScale))
       const scale = fitted * baseScale
-      updateCamera({ x: -(bounds.left + bounds.right) / 2 * scale, y: -(bounds.top + bounds.bottom) / 2 * scale, zoom: fitted })
+      easeCamera({ x: -(bounds.left + bounds.right) / 2 * scale, y: -(bounds.top + bounds.bottom) / 2 * scale, zoom: fitted })
       return
     }
     const centroid = members.reduce((center, node) => {
@@ -164,12 +216,12 @@ export function GraphCanvas({ graph, overview, archive, mode, density, year, sco
     }, { x: 0, y: 0 })
     const { scale } = projection(rect, { ...homeCamera, zoom })
     const framing = dense ? 0 : narrow ? 0.12 : 0.34
-    updateCamera({
+    easeCamera({
       x: -blend(point.x, centroid.x, framing) * scale,
       y: -blend(point.y, centroid.y, framing) * scale,
       zoom,
     })
-  }, [focus, graph, layout, dense, albumLinks, clearHover, updateCamera])
+  }, [focus, graph, layout, dense, nested, albumLinks, clearHover, easeCamera])
 
   useLayoutEffect(() => {
     const started = performance.now()
@@ -189,6 +241,7 @@ export function GraphCanvas({ graph, overview, archive, mode, density, year, sco
     const media = window.matchMedia(motionQuery)
     let animation = 0
     let lastFrame = -Infinity
+    let orbitTime = performance.now()
     let assetView = ''
     let cached: { key: string; scene: TelescopeScene } | undefined
     const previousGraph = previousLayout.current
@@ -204,6 +257,7 @@ export function GraphCanvas({ graph, overview, archive, mode, density, year, sco
     readyImages.current = catalog
     const imageResults = artworkCache.current
     const pending = new Map<string, HTMLImageElement>()
+    const albumIds = new Set(orbit.filter(item => 'kind' in item).map(item => item.id))
     const assets = showImages && resolvedArtwork ? Array.from(resolvedArtwork, ([nodeId, art]) => ({ nodeId, url: art.url })) : []
 
     function updateImages() {
@@ -216,8 +270,8 @@ export function GraphCanvas({ graph, overview, archive, mode, density, year, sco
       catalog.clear()
       let shownAssets = 0
       for (const { nodeId, url } of assets) {
-        if (focus && !focusedIds?.has(nodeId)) continue
-        const position = shown.get(nodeId)?.point
+        if (focus && !focusedIds?.has(nodeId) && !albumIds.has(nodeId)) continue
+        const position = shown.get(focus && albumIds.has(nodeId) ? focus.id : nodeId)?.point
         if (!position) continue
         const point = screenPoint(position, projectionAtCamera)
         if (density === 'Explore' && nodeId !== focus?.id &&
@@ -249,9 +303,18 @@ export function GraphCanvas({ graph, overview, archive, mode, density, year, sco
       if (!canvas || !context || document.hidden) return
       const floating = !media.matches && (density === 'Explore' || graph.nodes.length <= 25_000)
       const frameRate = graph.nodes.length > 25_000 ? 6 : graph.nodes.length > 3000 ? 12 : 32
-      if (floating && now - lastFrame < 1000 / frameRate) {
+      if (!flight.current && floating && now - lastFrame < 1000 / frameRate) {
         schedule()
         return
+      }
+      if (flight.current) {
+        const { from, to, start } = flight.current
+        const t = media.matches ? 1 : Math.max(0, Math.min(1, (now - start) / 420))
+        const eased = t * t * (3 - 2 * t)
+        const mix = (a: number, b: number) => a + (b - a) * eased
+        camera.current = t === 1 ? to : { x: mix(from.x, to.x), y: mix(from.y, to.y), zoom: mix(from.zoom, to.zoom) }
+        if (t === 1) flight.current = null
+        else schedule()
       }
       const fading = showImages ? Number(Boolean(hover.current)) : 0
       if (media.matches || !showImages) imageFade.current = fading
@@ -301,7 +364,7 @@ export function GraphCanvas({ graph, overview, archive, mode, density, year, sco
           continue
         }
         const { phase, recent, item: motion } = offsets.get(node.id)!
-        const magnitude = pin ? 0 : 2.6 / scale
+        const magnitude = pin || focusedIds?.has(node.id) ? 0 : 2.6 / scale
         motion.radius = item.radius
         motion.twinkle = (0.1 + recent * 0.9) * (0.5 + 0.5 * Math.sin(now / (1650 - recent * 1120) + phase))
         motion.point.x = item.point.x + Math.sin(now / 1740 + phase) * magnitude
@@ -317,9 +380,41 @@ export function GraphCanvas({ graph, overview, archive, mode, density, year, sco
       const { scene } = cached
       visibleStars.current = scene.nodes
       updateImages()
+      const ring = orbitFrame.current
+      if (ring && ring.expansion === 1 && ring.items.length && !media.matches) {
+        const paused = Boolean(drag.current?.satellite) || ring.items.some(item => item.id === hover.current)
+        ring.angle = advanceOrbit(ring.angle, now - orbitTime, paused)
+        if (!paused && mouse.current) {
+          const star = shown.get(ring.anchor)
+          if (star) {
+            const hit = satelliteAt(mouse.current, star, ring, camera.current, size.current, catalog)
+            if (hit) {
+              hover.current = hit.id
+              setHovered(true)
+            }
+          }
+        }
+        if (!paused) schedule()
+      }
+      orbitTime = now
+      const prior = previousRing.current
+      let visibleRing = ring
+      if (ring || prior) {
+        const t = media.matches ? 1 : Math.min(1, Math.max(0, (now - orbitStart.current) / 420))
+        const split = prior && ring ? 0.38 : prior ? 1 : 0
+        if (prior && t < split) {
+          const u = t / split
+          visibleRing = { ...prior, expansion: prior.expansion * (1 - u * u * (3 - 2 * u)) }
+        } else if (ring) {
+          const u = (t - split) / (1 - split)
+          ring.expansion = u * u * (3 - 2 * u)
+        }
+        if (t < 1) schedule()
+        else previousRing.current = undefined
+      }
       drawGraph(context, size.current, camera.current, scene, shown, mode, archive.demo, showImages ? view : undefined, focus, hover.current,
         showTrails ? { positions: history, age: media.matches ? 0 : Math.min(1, trailElapsed / 2350) } : undefined, catalog,
-        imageFade.current, floating ? now : undefined)
+        imageFade.current, floating ? now : undefined, visibleRing)
       if (progress < 1 || floating || imageFade.current !== fading || (showTrails && !media.matches)) schedule()
     }
 
@@ -331,7 +426,7 @@ export function GraphCanvas({ graph, overview, archive, mode, density, year, sco
       if (document.hidden) {
         cancelAnimationFrame(animation)
         animation = 0
-      } else schedule()
+      } else { orbitTime = performance.now(); schedule() }
     }
 
     invalidate.current = schedule
@@ -352,7 +447,7 @@ export function GraphCanvas({ graph, overview, archive, mode, density, year, sco
       window.removeEventListener('resize', schedule)
       document.removeEventListener('visibilitychange', visibility)
     }
-  }, [graph, archive, layout, mode, density, focus, focusedIds, albumLinks, year, history, showImages, resolvedArtwork, view, dense])
+  }, [graph, archive, layout, mode, density, focus, orbit, focusedIds, albumLinks, year, history, showImages, resolvedArtwork, view, dense])
 
   useEffect(() => {
     if (isEmpty) return
@@ -403,6 +498,7 @@ export function GraphCanvas({ graph, overview, archive, mode, density, year, sco
       const reach = image ? Math.max(12, artworkSide(item.radius, scale) / 2 + 2) / scale : Math.max(12 / scale, item.radius + 4 / scale)
       const hit = image ? Math.max(Math.abs(item.point.x - mapPoint.x), Math.abs(item.point.y - mapPoint.y)) <= reach : away <= reach
       if (!hit) continue
+      if (image && id === focus?.id) return item
       if (image && (!topArtwork || (item.node.rank ?? Infinity) < (topArtwork.node.rank ?? Infinity))) topArtwork = item
       if (away < nearestDistance) {
         nearest = item
@@ -414,14 +510,8 @@ export function GraphCanvas({ graph, overview, archive, mode, density, year, sco
 
   function pickSatellite(point: Point) {
     const star = focus && frame.current.get(focus.id)
-    if (!star) return undefined
-    const projected = projection(size.current, camera.current)
-    const center = screenPoint(star.point, projected)
-    const reach = Math.max(10, satelliteSide(projected.scale) / 2 + 2)
-    const image = showImages && artworkForTrack(view, star.node, readyImages.current)
-    return satellitePoints(size.current, center, star.node.tracks).find((item) => image
-      ? Math.max(Math.abs(item.point.x - point.x), Math.abs(item.point.y - point.y)) <= reach
-      : distance(item.point, point) < 10)?.track
+    const ring = orbitFrame.current
+    if (star && ring) return satelliteAt(point, star, ring, camera.current, size.current, readyImages.current)
   }
 
   function pointerDown(event: ReactPointerEvent<HTMLCanvasElement>) {
@@ -436,7 +526,7 @@ export function GraphCanvas({ graph, overview, archive, mode, density, year, sco
       drag.current = null
       return
     }
-    const satellite = Boolean(pickSatellite(point))
+    const satellite = pickSatellite(point)?.id
     const item = satellite ? undefined : pick(point)
     const pressed = world(point)
     setHovered(event.pointerType !== 'touch' && Boolean(item || satellite))
@@ -482,10 +572,9 @@ export function GraphCanvas({ graph, overview, archive, mode, density, year, sco
     }
     if (pointers.current.size || event.pointerType === 'touch') return
     const id = pickSatellite(point)?.id ?? pick(point)?.node.id
-    if (!id) {
-      clearHover()
-      return
-    }
+    if (!id) clearHover()
+    mouse.current = point
+    if (!id) return
     hover.current = id
     setHovered(true)
     invalidate.current()
@@ -502,8 +591,9 @@ export function GraphCanvas({ graph, overview, archive, mode, density, year, sco
       return
     }
     if (gesture.moved) return
-    if (gesture.id) onSelect(gesture.id)
-    else if (focus && !gesture.satellite) onExitFocus()
+    if (gesture.satellite) onSatellite(gesture.satellite)
+    else if (gesture.id) onSelect(gesture.id)
+    else if (focus) onExitFocus()
   }
 
   function chartKeys(event: KeyboardEvent<HTMLElement>) {

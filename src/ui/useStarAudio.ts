@@ -43,9 +43,9 @@ export function useStarAudio() {
   const output = useRef<GainNode | null>(null)
   const clip = useRef<GainNode | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const level = useRef(0)
+  const level = useRef(50)
   const request = useRef(0)
-  const [volume, setVolumeState] = useState(0)
+  const [volume, setVolumeState] = useState(50)
   const [playing, setPlaying] = useState(false)
   const [error, setError] = useState(false)
 

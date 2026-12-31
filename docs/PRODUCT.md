@@ -7,7 +7,7 @@ The current version accepts extracted audio JSON files. An approved owner chart 
 
 ## Core UI
 - Starfield is a monochrome artist atlas. Sparse clusters of listened stars are connected by fine lines, with hollow demo discoveries on dotted links.
-- The canvas fills the viewport with a legend and bottom timeline spanning the **available data years**. Click a star to zoom into its constellation and show track satellites. Click empty sky to restore the previous overview framing. The optional index holds the searchable star list and details. View, layout, the Stars/Images switch, and volume sit in the top toolbar.
+- The canvas fills the viewport with a legend and bottom timeline spanning the **available data years**. Select an artist to see orbiting albums, then an album to see orbiting tracks. Hover to pause, or click empty sky to go back one level. The optional index holds the searchable star list and details. View, layout, the Stars/Images switch, and volume sit in the top toolbar.
 - **Hours** puts the most-listened entry in the center and spreads lower ranks irregularly toward the edge. **Genre** assigns groups separate regions when useful genre metadata is available.
 - **Focus** starts with the 45 most-listened entries in the current artist or album period and their available suggestions. **Explore** includes the full period, including in Through year.
 - Zoom, pan, drag, select, details, filtering, and an accessible index for every artist and album in Explore. During a star selection, the index and chart both follow the selected star's direct links.

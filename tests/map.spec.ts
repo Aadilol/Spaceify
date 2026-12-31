@@ -104,11 +104,11 @@ test('the artist atlas fills the viewport, preserves the timeline, and works off
   await expect(canvas).toBeVisible()
   await expect(year).toHaveValue('2026')
   expect(requests.length).toBeGreaterThan(0)
-  expect(requests.every((url) => new URL(url).origin === 'http://127.0.0.1:4173')).toBe(true)
+  expect(requests.every((url) => new URL(url).origin === new URL(page.url()).origin)).toBe(true)
   expect(errors).toEqual([])
 })
 
-test('hover draws an annotation and selecting a star zooms to its track satellites', async ({ page }) => {
+test('hover draws an annotation and artist satellites open albums and return one level at a time', async ({ page }) => {
   await openMap(page)
   const canvas = canvasFor(page)
   const star = await nodePoint(canvas, 'artist-aster')
@@ -129,7 +129,7 @@ test('hover draws an annotation and selecting a star zooms to its track satellit
   const annotation = page.locator('.focus-label')
   await expect(annotation).toContainText('Ambient electronic')
   await expect(annotation).toContainText('Aster Signal')
-  await expect(annotation).toContainText('6 tracks')
+  await expect(annotation).toContainText('2 albums')
   await expect(indexFor(page)).toBeHidden()
   await waitForDraw(canvas)
   await page.screenshot({ path: 'test-results/starfield-constellation.png' })
@@ -162,18 +162,55 @@ test('hover draws an annotation and selecting a star zooms to its track satellit
   await page.mouse.move(satellite.point.x, satellite.point.y)
   await expect(canvas).toHaveCSS('cursor', starCursor)
   await page.mouse.click(satellite.point.x, satellite.point.y)
-  await expect(annotation).toBeVisible()
+  await expect(annotation).toContainText('Night Drive')
+  await waitForDraw(canvas)
+  const album = buildDemoGraph(2024, 'Album').nodes.find(node => node.name === 'Night Drive')!
+  const [song] = satellitePoints(size, { x: size.width / 2, y: size.height * 0.475 }, album.tracks)
+  await page.mouse.click(song.point.x, song.point.y)
+  await expect(annotation).toContainText(song.track.name)
   await page.mouse.move(700, 130)
   await page.mouse.down()
   await page.mouse.move(730, 145)
   await page.mouse.up()
   await expect(annotation).toBeVisible()
   await page.mouse.click(700, 130)
+  await expect(annotation).toContainText('Aster Signal')
+  await page.keyboard.press('Escape')
   await expect(annotation).toBeHidden()
   await page.mouse.move(720, 755)
   await expect(canvas).toHaveCSS('cursor', skyCursor)
   await expect.poll(() => starInk(canvas, unrelated)).toBeGreaterThan(unrelatedInk * 0.8)
   await expect.poll(() => starInk(canvas, star)).toBeGreaterThan(5)
+})
+
+test('hover holds an orbiting album steady for selection', async ({ page }) => {
+  await openMap(page, 'no-preference')
+  const canvas = canvasFor(page)
+  const star = await nodePoint(canvas, 'artist-aster')
+  await page.waitForTimeout(800) // Let the year and genre layout settle.
+  await page.mouse.click(star.x, star.y)
+  await expect(focusLabel(page)).toContainText('2 albums')
+  const size = page.viewportSize()!
+  const graph = buildDemoGraph(2024, 'Artist')
+  const artist = graph.nodes.find(node => node.id === 'artist-aster')!
+  const layout = layoutGraph(graph, 'Genre')
+  const members = constellationNodes(graph, artist)
+  const center = members.reduce((sum, node) => {
+    const point = layout.get(node.id)!
+    return { x: sum.x + point.x / members.length, y: sum.y + point.y / members.length }
+  }, { x: 0, y: 0 })
+  const point = layout.get(artist.id)!
+  const scale = projection(size, { ...home, zoom: 2.12 }).scale
+  const origin = { x: size.width / 2 + (point.x - center.x) * 0.34 * scale,
+    y: size.height * 0.475 + (point.y - center.y) * 0.34 * scale }
+  const [first] = satellitePoints(size, origin, artist.tracks)
+  await page.waitForTimeout(600)
+  await page.mouse.move(first.point.x, first.point.y)
+  await expect(canvas).toHaveClass('over-node')
+  // A moving satellite would leave its ten-pixel hit area during this hold.
+  await page.waitForTimeout(1900)
+  await page.mouse.click(first.point.x, first.point.y)
+  await expect(focusLabel(page)).toContainText('Night Drive')
 })
 
 test('mouse drag, pan, wheel and keyboard-accessible map controls remain usable', async ({ page }) => {
@@ -332,7 +369,7 @@ test('mobile canvas and timeline fit and support tap and pinch', async ({ browse
   await page.screenshot({ path: 'test-results/starfield-mobile.png' })
   const star = await nodePoint(canvas, 'artist-aster')
   await page.touchscreen.tap(star.x, star.y)
-  await expect(page.locator('.focus-label')).toContainText('6 tracks')
+  await expect(page.locator('.focus-label')).toContainText('2 albums')
   await page.touchscreen.tap(80, 685)
   await expect(focusLabel(page)).toBeHidden()
   await waitForDraw(canvas)
@@ -406,7 +443,8 @@ test('demo audition starts at the first audible detent and turning to zero stops
   const star = await nodePoint(canvasFor(page), 'artist-aster')
   await page.mouse.click(star.x, star.y)
   const volume = page.getByRole('slider', { name: 'Volume' })
-  await expect(volume).toHaveAttribute('aria-valuenow', '0')
+  await expect(volume).toHaveAttribute('aria-valuenow', '50')
+  await volume.press('Home')
   await page.getByRole('button', { name: 'Play demo preview' }).click()
   await expect(page.getByRole('button', { name: 'Stop demo preview' })).toBeVisible()
   await expect(volume).toHaveAttribute('aria-valuenow', '25')
@@ -438,9 +476,10 @@ test('matching toolbar rockers snap and the volume knob advances in weighted det
   await expect(genre).toHaveAttribute('aria-pressed', 'false')
   expect((await genre.boundingBox())?.width).toBe((await album.boundingBox())?.width)
   const pitches = () => page.evaluate(() => (window as unknown as { testPitches: number[] }).testPitches)
-  expect(await pitches()).toEqual([])
+  await expect.poll(pitches).toContain(560)
   await expect(page.getByRole('button', { name: /Export/ })).toHaveCount(0)
   const volume = toolbar.getByRole('slider', { name: 'Volume' })
+  await volume.press('Home')
   await expect(volume).toHaveCSS('cursor', 'pointer')
   const readout = toolbar.locator('.volume-readout')
   const box = (await volume.boundingBox())!
@@ -474,7 +513,7 @@ test('matching toolbar rockers snap and the volume knob advances in weighted det
   await expect(album).toHaveAttribute('aria-pressed', 'true')
   await genre.press('Enter')
   await expect(genre).toHaveAttribute('aria-pressed', 'true')
-  await expect.poll(pitches).toEqual([146, 410, 146, 410, 146, 410, 146, 410, 560, 240, 560, 240])
+  await expect.poll(pitches).toEqual([560, 240, 560, 240, 560, 240, 146, 410, 146, 410, 146, 410, 146, 410, 560, 240, 560, 240])
   await volume.press('End')
   await expect(volume).toHaveAttribute('aria-valuenow', '100')
   await volume.press('ArrowDown')

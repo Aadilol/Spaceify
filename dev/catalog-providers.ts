@@ -85,6 +85,24 @@ async function coverArt(mbid: string): Promise<CatalogArt | undefined> {
   return { url: image, credit: 'Cover Art Archive', source: `https://musicbrainz.org/release-group/${mbid}` }
 }
 
+export async function refreshMusicBrainzAlbum(entry: PublicEntry) {
+  if (!entry.artist) return
+  const results = await searchMusicBrainz(entry)
+  if (!Array.isArray(results)) return 'unavailable'
+  const group = exactMusicBrainzMatch(entry, results)?.id
+  if (!id(group)) return
+  entry.artwork ??= await coverArt(group)
+  if (entry.catalogTracks) return
+  const data = await brainz('release', {
+    'release-group': group, status: 'official', inc: 'recordings+artist-credits', limit: '5',
+  })
+  for (const release of objects(data.releases)) {
+    if (!exactMusicBrainzMatch(entry, [release])) continue
+    applyMusicBrainzRelease(entry, release)
+    if (entry.catalogTracks) break
+  }
+}
+
 export async function addCatalogTracklist(entry: PublicEntry) {
   if (!entry.artist || !entry.artwork || (entry.catalogTracks && entry.creditedArtists)) return
   const cover = new URL(entry.artwork.url)
@@ -101,7 +119,10 @@ export function applyMusicBrainzRelease(entry: PublicEntry, data: JsonObject) {
   const releaseArtists = names(data['artist-credit'])
   if (!entry.artist || (releaseArtists.length && !releaseArtists.some((artist) => compareName(artist) === compareName(entry.artist)))) return
   const mediaTracks = objects(data.media).flatMap((disc) => objects(disc.tracks))
-  const tracks = mediaTracks.map((track) => text(track.title || object(track.recording).title))
+  const tracks = mediaTracks.map((track) => {
+    const title = track.title ?? object(track.recording).title
+    return typeof title === 'string' && title.length <= 256 ? title.trim() : ''
+  })
   if (tracks.length && tracks.length <= maxCatalogTracks && tracks.every(Boolean)) entry.catalogTracks = tracks
   if (!mediaTracks.length) return
   const credits = [...new Set([...releaseArtists, ...mediaTracks.flatMap((track) =>

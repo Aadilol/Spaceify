@@ -424,7 +424,11 @@ test('track credits validate catalog matches, paginate explicitly and reject mal
   ] }
   applyMusicBrainzRelease(entry, { ...response, 'artist-credit': [credit('Wrong Artist')] })
   assert.equal(entry.creditedArtists, undefined)
+  assert.equal(entry.catalogTracks, undefined)
+  applyMusicBrainzRelease(entry, { ...response, media: [{ tracks: [{ title: 'Valid' }, { title: { injected: true } }] }] })
+  assert.equal(entry.catalogTracks, undefined)
   applyMusicBrainzRelease(entry, response)
+  assert.deepEqual(entry.catalogTracks, ['Track'])
   assert.deepEqual(entry.creditedArtists, ['Main Artist', 'Guest From Track', 'Guest From Recording'])
 
   const id = 'a'.repeat(22)
